@@ -79,7 +79,10 @@ try{
     }else await context.addCookies(globalThis.session);
     for(const path of ["/team","/content","/assets","/composer","/projects/zc-example-blog/members"]){
       await page.goto(origin+path);
-      await page.waitForTimeout(1800);
+      if(["/content","/assets","/composer"].includes(path)) {
+        await page.locator(".cms-opening").waitFor({state:"hidden",timeout:30000});
+        await page.getByText(path==="/content"?"Content types":path==="/assets"?"All assets":"Page composition",{exact:true}).first().waitFor({timeout:30000});
+      }
       console.log(width,path,(await page.locator("body").innerText()).slice(0,145));
       await page.screenshot({path:output+"/"+width+"-admin-"+path.slice(1).replaceAll("/","_")+".png"});
       await page.keyboard.press("Tab");
