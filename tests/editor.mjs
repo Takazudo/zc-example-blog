@@ -1,0 +1,85 @@
+import {chromium,expect} from "@playwright/test";
+import {mkdir} from "node:fs/promises";
+import {existsSync} from "node:fs";
+import {runtime,origin,base,temp,login} from "./runtime.mjs";
+
+const output="test-results/editor";
+await mkdir(output,{recursive:true});
+const app=await runtime(await temp());
+const browser=await chromium.launch({executablePath:existsSync("/usr/bin/chromium")?"/usr/bin/chromium":undefined});
+const detail="/content?provider=content-filesystem&model=articles&entry=article-the-half-finished-list";
+const title=page=>page.getByRole("textbox",{name:"Title",exact:true});
+const save=page=>page.getByRole("button",{name:"Save draft",exact:true});
+const open=async(page,path)=>{await page.goto(origin+path,{waitUntil:"domcontentloaded"});};
+const capture=async(page,name)=>{
+  await page.screenshot({path:output+"/"+name+".png"});
+  console.log(name,await page.evaluate(()=>({width:innerWidth,overflow:document.documentElement.scrollWidth-innerWidth,focus:document.activeElement.tagName})));
+};
+let page;
+try{
+  await app.setup();
+  const cookie=await login(app);
+  const make=async(cookie,width=1440)=>{
+    const ctx=await browser.newContext({viewport:{width,height:width===390?844:900},locale:width===390?"ja":"en",colorScheme:"light"});
+    await ctx.addCookies([{name:cookie.split("=")[0],value:cookie.slice(cookie.indexOf("=")+1),url:origin,httpOnly:true,secure:true}]);
+    const p=await ctx.newPage();
+    p.setDefaultTimeout(18000);
+    await ctx.route("**/*",async route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.origin!==origin)return route.abort();
+      const headers=await req.allHeaders();
+      delete headers.host;delete headers["content-length"];delete headers["accept-encoding"];
+      const res=await app.admin(url.pathname+url.search,{method:req.method(),headers,body:req.postDataBuffer()??undefined});
+      const out=Object.fromEntries(res.headers);
+      delete out["content-length"];delete out["content-encoding"];
+      return route.fulfill({status:res.status,headers:out,body:Buffer.from(await res.arrayBuffer())});
+    });
+    return p;
+  };
+  page=await make(cookie);
+  await open(page,detail);
+  await title(page).waitFor();
+  await title(page).fill("");
+  await capture(page,"empty-title");
+  await title(page).fill("A long title for the next article ".repeat(10));
+  await capture(page,"long-title");
+  await title(page).fill("A local draft for review");
+  await save(page).click();
+  await page.getByText("Draft saved",{exact:true}).first().waitFor();
+  await capture(page,"saved");
+  await page.getByRole("button",{name:/^Drafts/}).click();
+  await page.getByRole("button",{name:"Publish…"}).click();
+  const review=page.getByRole("dialog",{name:"Publish",exact:true});
+  await expect(review.getByRole("button",{name:"Publish",exact:true})).toBeEnabled({timeout:15000});
+  await capture(page,"review");
+  await page.keyboard.press("Escape");
+  await title(page).fill("Unsaved in the first browser");
+  const other=await make(cookie);
+  await open(other,detail);
+  await title(other).fill("Saved in the second browser");
+  await save(other).click();
+  await other.getByText("Draft saved",{exact:true}).first().waitFor();
+  await save(page).click();
+  await page.getByRole("dialog",{name:"Changed in two places"}).waitFor();
+  await capture(page,"conflict");
+  await open(other,"/content?provider=content-filesystem&model=articles");
+  await other.getByRole("button",{name:/^Add entry/}).click();
+  await title(other).waitFor();
+  await capture(other,"new");
+  const invite=await app.admin("/projects/zc-example-blog/invite",{method:"POST",headers:{origin,cookie,"content-type":"application/x-www-form-urlencoded"},body:"email=writer%40example.test"});
+  expect(invite.status).toBe(303);
+  const verified=await app.admin("/signin/verify",{method:"POST",headers:{origin,"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code:app.messages.at(-1).code}).toString()});
+  const member=await make(verified.headers.get("set-cookie").split(";")[0],390);
+  const denial=await member.goto(origin+"/projects/zc-example-blog/members");
+  expect(denial.status()).toBe(403);
+  await capture(member,"permission-denied");
+  const guest=await make("invalid=invalid",390);
+  await open(guest,"/signin?sent=1");
+  await guest.locator("input[name=code]").fill("invalid");
+  await guest.locator('form[action="/signin/verify"] button').click();
+  await guest.locator("[autofocus]").waitFor();
+  await capture(guest,"error");
+} catch(error) {
+  if(page) console.log((await page.locator("body").innerText()).slice(0,500));
+  throw error;
+} finally {await browser.close();await app.close()}

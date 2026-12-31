@@ -17,7 +17,7 @@
     "build:editor": "zudo-composer build-hosted-editor --root . --authoring /projects/zc-example-blog/api/authoring --workspace zc-example-blog-hosted --account-link Team=/team --account-link 'Sign out=post:/signout'",
     "build": "pnpm build:site && pnpm build:editor && node scripts/build.mjs && node scripts/package.mjs",
     "test:local": "XDG_CONFIG_HOME=$PWD/test-results node tests/local.mjs",
-    "test:browser": "XDG_CONFIG_HOME=$PWD/test-results node tests/browser.mjs",
+    "test:browser": "XDG_CONFIG_HOME=$PWD/test-results node tests/browser.mjs && XDG_CONFIG_HOME=$PWD/test-results node tests/editor.mjs",
     "cf:check": "XDG_CONFIG_HOME=$PWD/test-results node scripts/package.mjs --check",
     "actionlint": "actionlint"
   },

@@ -39,6 +39,15 @@ jobs:
       - run: pnpm test:local
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
+      - name: Preserve browser comparisons for independent review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-review-${{ github.sha }}
+          path: |
+            test-results/browser/
+            test-results/editor/
+          if-no-files-found: error
+          retention-days: 5
       - run: pnpm cf:check
         env:
           TEAMS_DB_ID: ${{ github.event_name == 'push' && vars.TEAMS_DB_ID || '' }}

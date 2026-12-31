@@ -81,7 +81,8 @@ try{
       await page.goto(origin+path);
       if(["/content","/assets","/composer"].includes(path)) {
         await page.locator(".cms-opening").waitFor({state:"hidden",timeout:30000});
-        await page.getByText(path==="/content"?"Content types":path==="/assets"?"All assets":"Page composition",{exact:true}).first().waitFor({timeout:30000});
+        await page.locator("main h1").filter({visible:true}).filter({hasNotText:"Opening the project"}).first().waitFor({timeout:30000});
+        await page.getByText(path==="/content"?"Content types":path==="/assets"?"All assets":"Page composition",{exact:true}).first().waitFor({state:"attached",timeout:30000});
       }
       console.log(width,path,(await page.locator("body").innerText()).slice(0,145));
       await page.screenshot({path:output+"/"+width+"-admin-"+path.slice(1).replaceAll("/","_")+".png"});
