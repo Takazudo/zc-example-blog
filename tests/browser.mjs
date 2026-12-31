@@ -5,6 +5,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { runtime, origin, visitor, email, temp } from "./runtime.mjs";
 
+import seed from "../seed-manifest.json" with { type: "json" };
+
+const reference = process.env.BLOG_REFERENCE_DIST || "dist-site";
 const baseline = "https://static.example.test";
 const article = "/articles/the-half-finished-list";
 const output = "test-results/browser";
@@ -46,7 +49,7 @@ try {
         const file = /^\/(?:assets|uploaded-assets)\//.test(url.pathname)
           ? url.pathname
           : "/index.html";
-        return route.fulfill({ path: "dist-site" + file });
+        return route.fulfill({ path: reference + file });
       }
       if (![origin, visitor].includes(url.origin)) return route.abort();
       const headers = await req.allHeaders();
@@ -72,16 +75,7 @@ try {
         body: Buffer.from(await result.arrayBuffer()),
       });
     });
-    for (const path of [
-      article,
-      "/",
-      "/articles",
-      "/authors",
-      "/authors/mina-okafor",
-      "/craft",
-      "/about",
-      "/newsletter",
-    ]) {
+    for (const path of seed.paths) {
       const pair = [];
       for (const host of [baseline, visitor]) {
         await page.goto(host + path);
@@ -142,7 +136,7 @@ try {
         });
       }
       const match = JSON.stringify(pair[0]) === JSON.stringify(pair[1]);
-      reports.push({ revision, width, height, locale, path, match, pair });
+      reports.push({ revision, reference, width, height, locale, path, match, pair });
       console.log(
         width,
         path,

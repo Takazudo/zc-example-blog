@@ -28,3 +28,9 @@ D1 databases do not share a transaction. The last workspace and role checks prec
 ## Repeatable local proof
 
 Run `pnpm test:local` for workerd, three persisted D1 stores, private R2 and synthetic mail, then `pnpm test:browser` for Chromium with isolated test origins. Compare paired screenshots and measurements under test-results/browser. Run `pnpm cf:check` to dry-run each prebuilt Worker. The local database UUIDs stand in for production IDs and are ineligible for deployment.
+
+### Independent reference
+
+CI checks out the original public demo at the tool commit in a separate folder. It builds only packages/demo-blog with the locked standalone dependencies. Keep the full pack, styles, tests and original records together in the reference folder. The stylesheet compiler discovers utility classes across these files. For example, omitting the tests from a source copy can omit the section padding utility and change article positions.
+
+For an already built reference, set BLOG_REFERENCE_DIST to the reference dist-site directory when running pnpm test:browser. Without this variable the suite uses the host's local static build. In both cases the visitor side goes through the two real Worker entrypoints. The suite records paired full-page captures and computed measurements for the seed paths at 390 × 844 and 1440 × 900. It checks the editor with separate synthetic databases at each width. Review the language of the controls in addition to the locale of the browser. The pinned team console supports Japanese and English. The pinned hosted editor controls remain in English.

@@ -187,9 +187,14 @@ try {
       "x-zudo-composer-asset-operation": "upload",
       "x-zudo-composer-asset-file-name": "local.png",
     },
-    body: Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 7, 7),
+    body: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    ),
   });
-  const file = (await upload.json()).result.document.versions[0].url;
+  const uploaded = (await upload.json()).result.document;
+  const file = uploaded.versions[0].url;
+  const image = "/uploaded-assets/asset-" + uploaded.id + "/sha256-" + uploaded.currentVersionId;
   assert.equal((await admin(file)).status, 200);
   assert.equal((await app.read(file)).status, 404);
   console.log("permissions, image pins and private upload ok");
@@ -237,6 +242,7 @@ try {
       ...article.values,
       "articles-title": "A temporary article",
       "articles-slug": "temporary",
+      "articles-body": "![Temporary image](" + image + ")",
     },
   };
   assert.ok((await provider("put-entry", { record: added })).ok);
@@ -264,7 +270,11 @@ try {
   };
   assert.equal((await app.read("/articles/temporary")).status, 404);
   await change();
-  assert.equal((await app.read("/articles/temporary")).status, 200);
+  const temporary = await app.read("/articles/temporary");
+  assert.equal(temporary.status, 200);
+  assert.ok((await temporary.text()).includes('src="' + file + '"'));
+  assert.equal((await app.read(file)).status, 200);
+  assert.equal((await app.read(image)).status, 404);
   const fresh = (await provider("read-all")).result.entries.find(
     (e) => e.id === added.id,
   );
@@ -275,6 +285,7 @@ try {
   assert.ok(unpublish.result.ok, JSON.stringify(unpublish));
   await change();
   assert.equal((await app.read("/articles/temporary")).status, 404);
+  assert.equal((await app.read(file)).status, 404);
   assert.equal((await form("/signout", {})).status, 303);
   assert.equal((await admin(base + "/published-content")).status, 401);
   console.log("new route, withdrawal and signout ok");

@@ -38,7 +38,26 @@ jobs:
       - run: pnpm build
       - run: pnpm test:local
       - run: pnpm exec playwright install --with-deps chromium
+      - name: Read the pinned static demo for independent comparison
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Takazudo/zudo-composer
+          ref: c171ae96b60e0f379b7e7994b073509edd1a2c9a
+          path: test-results/source
+          sparse-checkout: packages/demo-blog
+          persist-credentials: false
+      - name: Build reference with the same locked dependencies
+        run: |
+          mkdir reference-host
+          cp -R test-results/source/packages/demo-blog/. reference-host/
+          cp .gitignore package.json pnpm-lock.yaml pnpm-workspace.yaml reference-host/
+          cd reference-host
+          pnpm install --frozen-lockfile
+          pnpm exec zudo-composer build-site
+          diff -qr dist-site/uploaded-assets ../dist-site/uploaded-assets
       - run: pnpm test:browser
+        env:
+          BLOG_REFERENCE_DIST: reference-host/dist-site
       - name: Preserve browser comparisons for independent review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
