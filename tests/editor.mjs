@@ -87,6 +87,17 @@ const messages = {
     failure: "エディターを開けませんでした",
     alert: "エディターの一部を読み込めませんでした。接続を確認してから、もう一度お試しください。",
     retry: "再試行",
+    saved: "下書き保存済み",
+    drafts: "下書き",
+    mine: "自分の入力内容",
+    theirs: "別の場所で保存された内容",
+    history: "履歴",
+    compare: "比較",
+    restore: "復元",
+    compareName: /^第(\d+)版と比較$/,
+    restoreName: (n) => `第${n}版を復元`,
+    restored: (n) => `第${n}版の内容を新しい版として復元しました。`,
+    close: "閉じる",
     actions: ["下書きを保存", "公開…", "公開", "同じ項目が別の場所でも変更されました"],
   },
   en: {
@@ -94,6 +105,17 @@ const messages = {
     failure: "The editor could not be opened",
     alert: "Part of the editor did not load. Check your connection, then try again.",
     retry: "Try again",
+    saved: "Draft saved",
+    drafts: "Drafts",
+    mine: "Your text",
+    theirs: "Saved elsewhere",
+    history: "History",
+    compare: "Compare",
+    restore: "Restore",
+    compareName: /^Compare version (\d+)$/,
+    restoreName: (n) => `Restore version ${n}`,
+    restored: (n) => `Version ${n} is restored as a new version.`,
+    close: "Close",
     actions: ["Save draft", "Publish…", "Publish", "Changed in two places"],
   },
 };
@@ -128,8 +150,46 @@ async function checkStartup(page, locale) {
   await expect(title(page)).toHaveValue("The half-finished list");
 }
 
+async function checkHistory(page, labels) {
+  await page.getByRole("button", { name: labels.history, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: labels.history, exact: true });
+  const compare = dialog.getByRole("button", { name: labels.compareName }).first();
+  await expect(compare).toHaveText(labels.compare, { timeout: 20000 });
+  const compareName = await compare.getAttribute("aria-label");
+  const revision = compareName.match(labels.compareName)[1];
+  await compare.click();
+  const changes = dialog.getByRole("table");
+  await expect(changes).toContainText("A local draft for review");
+  await expect(changes).toContainText("Saved in the second browser");
+  const restoreName = labels.restoreName(revision);
+  const restore = dialog.getByRole("button", { name: restoreName, exact: true });
+  await expect(restore).toHaveText(labels.restore);
+  await capture(page, "history");
+  await restore.click();
+  await dialog.getByText(labels.restored(revision), { exact: true }).waitFor();
+  await capture(page, "restored");
+  await dialog.getByRole("button", { name: labels.close, exact: true }).click();
+  await open(page, detail);
+  await expect(title(page)).toHaveValue("A local draft for review", { timeout: 30000 });
+  return { compareName, restoreName, restored: labels.restored(revision) };
+}
+
+async function activate(page, button) {
+  if (page.viewportSize().width !== 390) return button.click();
+  // The native modal is above the narrow drawer's inert main region.
+  for (let step = 0; step < 15; step++) {
+    if (await button.evaluate((el) => el === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(button).toBeFocused();
+  await page.keyboard.press("Enter");
+}
+
 async function exercise(width, locale) {
   const app = await runtime(await temp());
+  const labels = messages[locale];
+  const applied = [];
+  let planned;
   let page;
   try {
     await app.setup();
@@ -164,6 +224,10 @@ async function exercise(width, locale) {
           headers,
           body: req.postDataBuffer() ?? undefined,
         });
+        if (url.pathname.endsWith("/publish/plan"))
+          planned = (await res.clone().json()).digest;
+        if (url.pathname.endsWith("/publish/apply"))
+          applied.push(req.postDataJSON().digest);
         const out = Object.fromEntries(res.headers);
         delete out["content-length"];
         delete out["content-encoding"];
@@ -196,33 +260,32 @@ async function exercise(width, locale) {
     await capture(page, "long-title");
     await title(page).fill("A local draft for review");
     await save(page).click();
-    await page.getByText(/^(Draft saved|下書きを保存しました)$/).first().waitFor();
+    await page.getByText(labels.saved, { exact: true }).first().waitFor();
     await capture(page, "saved");
     if (width === 390)
       await page.getByRole("button", { name: /^(Open navigation|ナビゲーションを開く)$/ }).click();
-    await page.getByRole("button", { name: /^(Drafts|下書き)(?!を)/ }).click();
-    const publish = page.getByRole("button", { name: /^(Publish…|公開…)$/ });
+    const draftList = page.locator(".cms-rail-foot");
+    await expect(draftList).toContainText(labels.drafts);
+    await draftList.click();
+    const drafts = page.getByRole("dialog", { name: labels.drafts, exact: true });
+    const publish = drafts.getByRole("button", { name: labels.actions[1], exact: true });
     actions.push((await publish.innerText()).trim());
-    if (width === 390) {
-      // The native modal is above the narrow drawer's inert main region.
-      await expect(publish).toBeVisible();
-      await capture(page, "drafts");
-      for (let step = 0; step < 15; step++) {
-        if (await publish.evaluate((el) => el === document.activeElement)) break;
-        await page.keyboard.press("Tab");
-      }
-      await expect(publish).toBeFocused();
-      await page.keyboard.press("Enter");
-    } else {
-      await capture(page, "drafts");
-      await publish.click();
-    }
+    await capture(page, "drafts");
+    await activate(page, publish);
     const review = page.getByRole("dialog", { name: /^(Publish|公開)$/ });
     const apply = review.getByRole("button", { name: /^(Publish|公開)$/ });
     await expect(apply).toBeEnabled({ timeout: 15000 });
     actions.push((await apply.innerText()).trim());
     await capture(page, "review");
-    await page.keyboard.press("Escape");
+    const article = async () => (await app.read("/articles/the-half-finished-list")).text();
+    expect(applied).toEqual([]);
+    expect(await article()).not.toContain("A local draft for review");
+    expect(planned).toMatch(/^[0-9a-f]{64}$/);
+    const reviewed = planned;
+    await activate(page, apply);
+    await expect(review).toBeHidden({ timeout: 30000 });
+    expect(applied).toEqual([reviewed]);
+    expect(await article()).toContain("A local draft for review");
     const collapse = page.getByRole("button", { name: /^(Collapse sidebar|サイドバーを閉じる)$/ });
     if (width === 390 && (await collapse.isVisible())) await collapse.click();
     await title(page).fill("Unsaved in the first browser");
@@ -230,24 +293,24 @@ async function exercise(width, locale) {
     await open(other, detail);
     await title(other).fill("Saved in the second browser");
     await save(other).click();
-    await other.getByText(/^(Draft saved|下書きを保存しました)$/).first().waitFor();
+    await other.getByText(labels.saved, { exact: true }).first().waitFor();
     await save(page).click();
     await page.getByRole("dialog", { name: /^(Changed in two places|同じ項目が別の場所でも変更されました)$/ }).waitFor();
+    const conflict = page.getByRole("dialog", { name: labels.actions[3], exact: true });
+    await expect(conflict).toContainText(labels.mine);
+    await expect(conflict).toContainText(labels.theirs);
     await capture(page, "conflict");
-    actions.push((await page.getByRole("dialog").locator("h2").innerText()).trim());
-    const expected = messages[locale].actions;
-    const untranslated = expected.filter((label, i) => actions[i] !== label);
-    const report = { width, locale, expected, actions, untranslated };
+    actions.push((await conflict.locator("h2").innerText()).trim());
+    const history = await checkHistory(other, labels);
+    expect(applied).toEqual([reviewed]);
+    const expected = labels.actions;
+    const report = { width, locale, expected, actions, history, reviewed, applied };
     await writeFile(
       output + "/" + width + "-" + locale + "-controls.json",
       JSON.stringify(report, null, 2),
     );
-    if (untranslated.length) {
-      // Keep the upstream localization gap visible independently of functional
-      // results. No host-side substitutions are made in the editor document.
-      console.warn("::warning::Untranslated editing controls", JSON.stringify(report));
-    }
-    if (locale === "en") expect(untranslated).toEqual([]);
+    expect(actions).toEqual(expected);
+    console.log("Verified editor controls", JSON.stringify(report));
     await open(other, "/content?provider=content-filesystem&model=articles");
     await other.getByRole("button", { name: /^Add entry/ }).click();
     await title(other).waitFor();
