@@ -192,7 +192,7 @@ try {
         await page
           .locator("main h1")
           .filter({ visible: true })
-          .filter({ hasNotText: "Opening the project" })
+          .filter({ hasNotText: /Opening the project|プロジェクトを開いています/ })
           .first()
           .waitFor({ timeout: 30000 });
         await page
@@ -208,6 +208,8 @@ try {
           .waitFor({ state: "attached", timeout: 30000 });
       }
       const isEditor = ["/assets", "/content", "/composer"].includes(path);
+      const documentLanguage = await page.locator("html").getAttribute("lang");
+      assert.equal(documentLanguage, locale, path);
       for (const colorScheme of isEditor ? ["dark", "light"] : ["light"]) {
         await page.emulateMedia({ colorScheme });
         if (isEditor)
@@ -220,7 +222,7 @@ try {
           path.slice(1).replaceAll("/", "_") + (colorScheme === "dark" ? "-dark" : "");
         await page.screenshot({ path: file + ".png" });
         await writeFile(file + ".json", JSON.stringify({
-          revision, width, height, locale, path, colorScheme, images,
+          revision, width, height, locale, documentLanguage, path, colorScheme, images,
         }, null, 2));
         console.log(width, path, colorScheme, images.length, "images decoded");
       }

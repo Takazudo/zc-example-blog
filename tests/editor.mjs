@@ -2,7 +2,6 @@ import { chromium, expect } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { runtime, origin, temp, login } from "./runtime.mjs";
-
 import { readyImages, routeImages } from "./images.mjs";
 
 const receipts = new WeakMap();
@@ -19,18 +18,22 @@ const detail =
 const title = (page) =>
   page.getByRole("textbox", { name: "Title", exact: true });
 const save = (page) =>
-  page.getByRole("button", { name: "Save draft", exact: true });
+  page.getByRole("button", { name: /^(Save draft|下書きを保存)$/ });
 const open = async (page, path) => {
   await page.goto(origin + path, { waitUntil: "domcontentloaded" });
 };
 const capture = async (page, state) => {
-  const name = page.viewportSize().width + "-" + state;
+  const locale = await page.evaluate(() => navigator.language);
+  const name = page.viewportSize().width + "-" + locale + "-" + state;
   const images = await readyImages(page, receipts.get(page), {
     preview: state.startsWith("preview-"),
   });
   await page.screenshot({ path: output + "/" + name + ".png" });
   const measured = await page.evaluate(() => ({
     viewport: [innerWidth, innerHeight],
+    browserLanguage: navigator.language,
+    documentLanguage: document.documentElement.lang,
+    headings: [...document.querySelectorAll("h1,h2")].map((h) => h.innerText),
     overflow: document.documentElement.scrollWidth - innerWidth,
     controls: [
       ...document.querySelectorAll("h1,h2,input,button,[role=dialog],textarea"),
@@ -78,7 +81,54 @@ const capture = async (page, state) => {
     })),
   );
 };
-async function exercise(width) {
+const messages = {
+  ja: {
+    opening: "プロジェクトを開いています…",
+    failure: "エディターを開けませんでした",
+    alert: "エディターの一部を読み込めませんでした。接続を確認してから、もう一度お試しください。",
+    retry: "再試行",
+    actions: ["下書きを保存", "公開…", "公開", "同じ項目が別の場所でも変更されました"],
+  },
+  en: {
+    opening: "Opening the project…",
+    failure: "The editor could not be opened",
+    alert: "Part of the editor did not load. Check your connection, then try again.",
+    retry: "Try again",
+    actions: ["Save draft", "Publish…", "Publish", "Changed in two places"],
+  },
+};
+
+// Hold one real editor chunk, observe the opening state and fail just this
+// request. Retry must reach the installed editor with no test substitutions.
+async function checkStartup(page, locale) {
+  const labels = messages[locale];
+  const pending = Promise.withResolvers();
+  await page.route(origin + "/assets/bootstrap-*.js", async (route) => {
+    await pending.promise;
+    await route.abort("failed");
+  }, { times: 1 });
+  try {
+    await open(page, detail);
+    await expect(page.locator(".cms-opening h1")).toHaveText(labels.opening, { timeout: 30000 });
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    await expect(page.locator(".cms-opening .cms-message")).toHaveCSS("opacity", "1");
+    await capture(page, "opening");
+  } finally {
+    pending.resolve();
+  }
+  await expect(page.locator(".cms-opening h1")).toHaveText(labels.failure, { timeout: 30000 });
+  await expect(page.getByRole("alert")).toHaveText(labels.alert);
+  const retry = page.getByRole("button", { name: labels.retry, exact: true });
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await capture(page, "retry");
+  await page.keyboard.press("Enter");
+  await title(page).waitFor();
+  await expect(page.locator("html")).toHaveAttribute("lang", locale);
+  await expect(title(page)).toHaveValue("The half-finished list");
+}
+
+async function exercise(width, locale) {
   const app = await runtime(await temp());
   let page;
   try {
@@ -87,7 +137,7 @@ async function exercise(width) {
     const make = async (cookie) => {
       const ctx = await browser.newContext({
         viewport: { width, height: width === 390 ? 844 : 900 },
-        locale: width === 390 ? "ja" : "en",
+        locale,
         colorScheme: "light",
       });
       await ctx.addCookies([
@@ -127,8 +177,10 @@ async function exercise(width) {
       return p;
     };
     page = await make(cookie);
-    await open(page, detail);
-    await title(page).waitFor();
+    await open(page, "/team");
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    await checkStartup(page, locale);
+    const actions = [(await save(page).innerText()).trim()];
     if (width === 390)
       await page.getByRole("button", { name: "Open preview" }).click();
     for (const colorScheme of ["dark", "light"]) {
@@ -144,12 +196,13 @@ async function exercise(width) {
     await capture(page, "long-title");
     await title(page).fill("A local draft for review");
     await save(page).click();
-    await page.getByText("Draft saved", { exact: true }).first().waitFor();
+    await page.getByText(/^(Draft saved|下書きを保存しました)$/).first().waitFor();
     await capture(page, "saved");
     if (width === 390)
-      await page.getByRole("button", { name: "Open navigation" }).click();
-    await page.getByRole("button", { name: /^Drafts/ }).click();
-    const publish = page.getByRole("button", { name: "Publish…" });
+      await page.getByRole("button", { name: /^(Open navigation|ナビゲーションを開く)$/ }).click();
+    await page.getByRole("button", { name: /^(Drafts|下書き)(?!を)/ }).click();
+    const publish = page.getByRole("button", { name: /^(Publish…|公開…)$/ });
+    actions.push((await publish.innerText()).trim());
     if (width === 390) {
       // The native modal is above the narrow drawer's inert main region.
       await expect(publish).toBeVisible();
@@ -164,23 +217,37 @@ async function exercise(width) {
       await capture(page, "drafts");
       await publish.click();
     }
-    const review = page.getByRole("dialog", { name: "Publish", exact: true });
-    await expect(
-      review.getByRole("button", { name: "Publish", exact: true }),
-    ).toBeEnabled({ timeout: 15000 });
+    const review = page.getByRole("dialog", { name: /^(Publish|公開)$/ });
+    const apply = review.getByRole("button", { name: /^(Publish|公開)$/ });
+    await expect(apply).toBeEnabled({ timeout: 15000 });
+    actions.push((await apply.innerText()).trim());
     await capture(page, "review");
     await page.keyboard.press("Escape");
-    const collapse = page.getByRole("button", { name: "Collapse sidebar" });
+    const collapse = page.getByRole("button", { name: /^(Collapse sidebar|サイドバーを閉じる)$/ });
     if (width === 390 && (await collapse.isVisible())) await collapse.click();
     await title(page).fill("Unsaved in the first browser");
     const other = await make(cookie);
     await open(other, detail);
     await title(other).fill("Saved in the second browser");
     await save(other).click();
-    await other.getByText("Draft saved", { exact: true }).first().waitFor();
+    await other.getByText(/^(Draft saved|下書きを保存しました)$/).first().waitFor();
     await save(page).click();
-    await page.getByRole("dialog", { name: "Changed in two places" }).waitFor();
+    await page.getByRole("dialog", { name: /^(Changed in two places|同じ項目が別の場所でも変更されました)$/ }).waitFor();
     await capture(page, "conflict");
+    actions.push((await page.getByRole("dialog").locator("h2").innerText()).trim());
+    const expected = messages[locale].actions;
+    const untranslated = expected.filter((label, i) => actions[i] !== label);
+    const report = { width, locale, expected, actions, untranslated };
+    await writeFile(
+      output + "/" + width + "-" + locale + "-controls.json",
+      JSON.stringify(report, null, 2),
+    );
+    if (untranslated.length) {
+      // Keep the upstream localization gap visible independently of functional
+      // results. No host-side substitutions are made in the editor document.
+      console.warn("::warning::Untranslated editing controls", JSON.stringify(report));
+    }
+    if (locale === "en") expect(untranslated).toEqual([]);
     await open(other, "/content?provider=content-filesystem&model=articles");
     await other.getByRole("button", { name: /^Add entry/ }).click();
     await title(other).waitFor();
@@ -223,7 +290,8 @@ async function exercise(width) {
   }
 }
 try {
-  for (const width of [390, 1440]) await exercise(width);
+  for (const locale of ["ja", "en"])
+    for (const width of [390, 1440]) await exercise(width, locale);
 } finally {
   await browser.close();
 }
